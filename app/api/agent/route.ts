@@ -1,80 +1,47 @@
-import Agentbase from "agentbase-sdk";
 import { NextRequest } from "next/server";
 
-interface AgentbaseParams {
-  message: string;
-  session?: string;
-  system?: string;
-  mode?: "flash" | "fast" | "max";
-  rules?: string[];
-  mcp_servers?: { serverName: string; serverUrl: string }[];
-  agents?: { name: string; description: string }[];
-  streaming_tokens?: boolean;
-}
-
-// Initialize Agentbase client (reuse across requests)
-const agentbase = new Agentbase({
-  apiKey: process.env.AGENTBASE_API_KEY!,
-});
+const GREENNODE_API_URL =
+  "https://aiplatform.console.greennode.ai/v1/chat/completions";
+const DEFAULT_MODEL = "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B";
 
 export async function POST(req: NextRequest) {
   try {
-    // Parse request body
     const body = await req.json();
-    const {
-      message,
-      session,
-      system,
-      mode = "fast",
-      rules,
-      mcp_servers,
-      agents,
-      streaming_tokens = false,
-    } = body;
+    const { messages, system } = body;
 
-    // Validate required fields
-    if (!message) {
-      return new Response("Message is required", { status: 400 });
+    if (!messages || messages.length === 0) {
+      return new Response("Messages are required", { status: 400 });
     }
 
-    // Prepare Agentbase parameters
-    const params: AgentbaseParams = {
-      message,
-      mode,
-      streaming_tokens,
-    };
+    const chatMessages = [];
+    if (system) {
+      chatMessages.push({ role: "system", content: system });
+    }
+    chatMessages.push(...messages);
 
-    if (session) params.session = session;
-    if (system) params.system = system;
-    if (rules) params.rules = rules;
-    if (mcp_servers) params.mcp_servers = mcp_servers;
-    if (agents) params.agents = agents;
+    const response = await fetch(GREENNODE_API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.GREENNODE_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: DEFAULT_MODEL,
+        messages: chatMessages,
+        stream: true,
+      }),
+    });
 
-    // Create a TransformStream to convert async iterator to ReadableStream
-    const encoder = new TextEncoder();
-    const stream = new TransformStream();
-    const writer = stream.writable.getWriter();
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ error: "Unknown error" }));
+      console.error("GreenNode API error:", error);
+      return new Response(JSON.stringify(error), {
+        status: response.status,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
-    // Start streaming in the background
-    (async () => {
-      try {
-        const responseStream = await agentbase.runAgent(params);
-
-        for await (const response of responseStream) {
-          // Format as Server-Sent Events
-          const data = `data: ${JSON.stringify(response)}\n\n`;
-          await writer.write(encoder.encode(data));
-        }
-
-        await writer.close();
-      } catch (error) {
-        console.error("Streaming error:", error);
-        await writer.abort(error);
-      }
-    })();
-
-    // Return the stream as SSE
-    return new Response(stream.readable, {
+    return new Response(response.body, {
       headers: {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",

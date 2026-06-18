@@ -1,23 +1,124 @@
 "use client";
 
-import { useAgent } from "@agentbase-sdk/react";
-import { useState } from "react";
+import { useState, useRef } from "react";
+
+interface Message {
+  role: "user" | "assistant";
+  content: string;
+  createdAt: Date;
+}
 
 export default function Chat() {
   const [input, setInput] = useState("");
-  const { messages, send, stop, clear, isRunning, error, session } = useAgent({
-    api: "/api/agent",
-    system: "You are a helpful AI assistant. Be concise and friendly.",
-    mode: "fast",
-    onError: (error) => {
-      console.error("Agent error:", error);
-    },
-  });
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [isRunning, setIsRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const send = async (text: string) => {
+    if (!text.trim() || isRunning) return;
+
+    setError(null);
+    setIsRunning(true);
+
+    const userMessage: Message = {
+      role: "user",
+      content: text,
+      createdAt: new Date(),
+    };
+
+    const newMessages = [...messages, userMessage];
+    setMessages(newMessages);
+
+    // Add empty assistant message placeholder
+    setMessages([
+      ...newMessages,
+      { role: "assistant", content: "", createdAt: new Date() },
+    ]);
+
+    abortControllerRef.current = new AbortController();
+
+    try {
+      const response = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: newMessages.map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          system: "You are a helpful AI assistant. Be concise and friendly.",
+        }),
+        signal: abortControllerRef.current.signal,
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(
+          errData.error || `HTTP error! status: ${response.status}`
+        );
+      }
+
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let assistantContent = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value);
+        const lines = chunk.split("\n");
+
+        for (const line of lines) {
+          if (line.startsWith("data: ")) {
+            const data = line.slice(6).trim();
+            if (data === "[DONE]") continue;
+
+            try {
+              const parsed = JSON.parse(data);
+              const content = parsed.choices?.[0]?.delta?.content || "";
+              if (content) {
+                assistantContent += content;
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  updated[updated.length - 1] = {
+                    ...updated[updated.length - 1],
+                    content: assistantContent,
+                  };
+                  return updated;
+                });
+              }
+            } catch {
+              // ignore parse errors
+            }
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Something went wrong";
+      if (message !== "AbortError" && (err as Error)?.name !== "AbortError") {
+        setError(message);
+        setMessages((prev) => prev.slice(0, -1));
+      }
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const stop = () => {
+    abortControllerRef.current?.abort();
+    setIsRunning(false);
+  };
+
+  const clear = () => {
+    setMessages([]);
+    setError(null);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isRunning) return;
-
     send(input);
     setInput("");
   };
@@ -29,25 +130,19 @@ export default function Chat() {
         <div className="flex justify-between items-center">
           <div>
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-              Agentbase Chat
+              AI Chat
             </h1>
             <p className="text-sm text-gray-600 dark:text-gray-400">
-              {session ? (
-                <span>Session: {session.substring(0, 8)}...</span>
-              ) : (
-                <span>No active session</span>
-              )}
+              Powered by GreenNode
             </p>
           </div>
-          <div className="flex gap-2">
-            <button
-              onClick={clear}
-              disabled={messages.length === 0}
-              className="px-3 py-1 text-sm bg-red-500 text-white rounded hover:bg-red-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
-            >
-              Clear
-            </button>
-          </div>
+          <button
+            onClick={clear}
+            disabled={messages.length === 0}
+            className="px-3 py-1 text-sm bg-red-500 text-white rounded hover:bg-red-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
+          >
+            Clear
+          </button>
         </div>
       </div>
 
@@ -57,7 +152,7 @@ export default function Chat() {
           <div className="text-red-700 dark:text-red-400 font-semibold">
             Error
           </div>
-          <div className="text-red-600 dark:text-red-300">{error.message}</div>
+          <div className="text-red-600 dark:text-red-300">{error}</div>
         </div>
       )}
 
@@ -72,9 +167,9 @@ export default function Chat() {
           </div>
         )}
 
-        {messages.map((message, msgIndex) => (
+        {messages.map((message, index) => (
           <div
-            key={msgIndex}
+            key={index}
             className={`flex ${
               message.role === "user" ? "justify-end" : "justify-start"
             }`}
@@ -86,60 +181,14 @@ export default function Chat() {
                   : "bg-white dark:bg-gray-800 text-gray-900 dark:text-white border border-gray-200 dark:border-gray-700 shadow-sm"
               }`}
             >
-              {/* Role Badge */}
               <div className="text-xs font-semibold mb-1 opacity-70">
                 {message.role === "user" ? "You" : "Assistant"}
               </div>
-
-              {/* Message Content */}
-              <div className="space-y-2">
-                {message.content.map((item, index) => (
-                  <div key={index}>
-                    {item.type === "text" && (
-                      <div className="whitespace-pre-wrap">{item.text}</div>
-                    )}
-                    {item.type === "thinking" && (
-                      <div className="text-sm italic opacity-70 border-l-2 border-gray-400 dark:border-gray-600 pl-2 my-1">
-                        💭 {item.text}
-                      </div>
-                    )}
-                    {item.type === "tool_use" && (
-                      <div className="text-sm bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded p-2 my-1">
-                        <div className="font-semibold text-blue-700 dark:text-blue-400">
-                          🔧 Tool Use:
-                        </div>
-                        <pre className="text-blue-600 dark:text-blue-300 text-xs mt-1 overflow-x-auto">
-                          {item.text}
-                        </pre>
-                      </div>
-                    )}
-                    {item.type === "tool_response" && (
-                      <div className="text-sm bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded p-2 my-1">
-                        <div className="font-semibold text-green-700 dark:text-green-400">
-                          ✅ Tool Result:
-                        </div>
-                        <pre className="text-green-600 dark:text-green-300 text-xs mt-1 overflow-x-auto">
-                          {item.text}
-                        </pre>
-                      </div>
-                    )}
-                    {item.type === "transfer" && (
-                      <div className="text-sm bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800 rounded p-2 my-1">
-                        <div className="font-semibold text-purple-700 dark:text-purple-400">
-                          🔄 Transferred to: {item.agent}
-                        </div>
-                        {item.context && (
-                          <div className="text-purple-600 dark:text-purple-300 text-xs mt-1">
-                            {item.context}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
+              <div className="whitespace-pre-wrap">
+                {message.content || (
+                  <span className="opacity-50 italic">thinking...</span>
+                )}
               </div>
-
-              {/* Timestamp */}
               <div className="text-xs mt-2 opacity-50">
                 {message.createdAt.toLocaleTimeString()}
               </div>
@@ -147,7 +196,7 @@ export default function Chat() {
           </div>
         ))}
 
-        {isRunning && (
+        {isRunning && messages[messages.length - 1]?.role !== "assistant" && (
           <div className="flex justify-start">
             <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-4 py-2 shadow-sm">
               <div className="flex space-x-2">
