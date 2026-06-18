@@ -11,11 +11,7 @@
   "dependencies": {
     "@agentbase-sdk/react": "latest",
     "agentbase-sdk": "latest",
-vercel/react-server-components-cve-vu-f73j82
     "next": "16.0.10",
-
-    "next": "^16.2.9",
-main
     "react": "19.2.0",
     "react-dom": "19.2.0"
   },
