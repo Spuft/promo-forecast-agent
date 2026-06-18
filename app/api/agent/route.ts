@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 
 const GREENNODE_API_URL =
-  "https://aiplatform.console.greennode.ai/v1/chat/completions";
-const DEFAULT_MODEL = "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B";
+  "https://aiplatform.console.vngcloud.vn/v1/chat/completions";
+const DEFAULT_MODEL = "qwen/qwen3-5-27b";
 
 export async function POST(req: NextRequest) {
   try {
